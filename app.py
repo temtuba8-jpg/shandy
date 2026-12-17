@@ -30,6 +30,7 @@ app.config['UPLOAD_FOLDER'] = UPLOAD_FOLDER
 # =========================================================
 
 IMGBB_API_KEY = '85c7ff6f1e72c472683b7ac998a05e38'
+FREEIMAGE_API_KEY = '6d207e02198a847aa98d0a2a901485a5'
 
 # =========================================================
 # رابط MongoDB Atlas
@@ -53,37 +54,63 @@ def upload_image_to_imgbb(file_storage):
         if not file_storage or file_storage.filename == '':
             return ''
 
-        if not IMGBB_API_KEY:
-            print("ImgBB API Key is missing.")
+        # Read once so both providers receive exactly the same image.
+        file_bytes = file_storage.read()
+        if not file_bytes:
+            print("Image upload skipped: empty file", flush=True)
             return ''
 
-        file_bytes = file_storage.read()
+        filename = secure_filename(file_storage.filename) or 'news-image.jpg'
+        mime_type = file_storage.mimetype or 'application/octet-stream'
 
-        url = "https://api.imgbb.com/1/upload"
+        # Primary provider: ImgBB (existing API key).
+        if IMGBB_API_KEY:
+            try:
+                response = requests.post(
+                    "https://api.imgbb.com/1/upload",
+                    data={"key": IMGBB_API_KEY},
+                    files={"image": (filename, file_bytes, mime_type)},
+                    timeout=(3, 9)
+                )
+                result = response.json()
+                if response.ok and isinstance(result, dict) and result.get("success"):
+                    image_data = result.get("data") or {}
+                    image_url = image_data.get("url") if isinstance(image_data, dict) else None
+                    if isinstance(image_url, str) and image_url.startswith(("https://", "http://")):
+                        print("Image uploaded successfully via ImgBB", flush=True)
+                        return image_url
+                print("ImgBB upload failed: HTTP", response.status_code, flush=True)
+            except Exception as e:
+                print("ImgBB Upload Error:", type(e).__name__, flush=True)
 
-        payload = {
-            "key": IMGBB_API_KEY
-        }
-
-        files = {
-            "image": file_bytes
-        }
-
-        response = requests.post(
-            url,
-            data=payload,
-            files=files,
-            timeout=15
-        )
-
-        result = response.json()
-
-        if result.get("success"):
-            return result["data"]["url"]
+        # Backup provider: Freeimage.host, only if ImgBB failed.
+        if FREEIMAGE_API_KEY:
+            try:
+                response = requests.post(
+                    "https://freeimage.host/api/1/upload",
+                    data={"key": FREEIMAGE_API_KEY, "action": "upload", "format": "json"},
+                    files={"source": (filename, file_bytes, mime_type)},
+                    timeout=(3, 10)
+                )
+                result = response.json()
+                if response.ok and isinstance(result, dict):
+                    image_data = result.get("image") or {}
+                    image_url = image_data.get("url") if isinstance(image_data, dict) else None
+                    if (str(result.get("status_code", response.status_code)) == "200"
+                            and isinstance(image_url, str)
+                            and image_url.startswith(("https://", "http://"))):
+                        if image_url.startswith("http://"):
+                            image_url = "https://" + image_url[7:]
+                        print("Image uploaded successfully via Freeimage.host", flush=True)
+                        return image_url
+                print("Freeimage.host upload failed: HTTP", response.status_code, flush=True)
+            except Exception as e:
+                print("Freeimage.host Upload Error:", type(e).__name__, flush=True)
 
     except Exception as e:
-        print("ImgBB Upload Error:", e)
+        print("Image Upload Error:", type(e).__name__, flush=True)
 
+    print("Both image providers failed; publishing without image.", flush=True)
     return ''
 
 
